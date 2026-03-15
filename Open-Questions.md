@@ -8,7 +8,7 @@ See [Memory and Planning](Memory-and-Planning) for context.
 
 - **Salience scoring mechanism**: How exactly is salience calculated? What triggers promotion from ephemeral to persistent memory?
 - **Session boundaries**: What defines a "session"? Start/end conditions, persistence scope. *(Still open -- tracked in sophia [#101](https://github.com/c-daly/sophia/issues/101))*
-- **Abstraction granularity**: How does Sophia decide "this strategy is generalizable"? What level of abstraction for tags? *(Partially addressed -- ontology hierarchy restructure in progress, see logos [PR #510](https://github.com/c-daly/logos/pull/510))*
+- **Abstraction granularity**: How does Sophia decide "this strategy is generalizable"? What level of abstraction for tags? *(Partially addressed -- ontology hierarchy restructured in logos [PR #510](https://github.com/c-daly/logos/pull/510), intermediate types `entity`/`concept`/`cognition` now provide clearer abstraction boundaries)*
 - **Tag vocabulary**: Are tags predefined or emergent? How to prevent tag proliferation?
 
 ## CWM & State
@@ -17,7 +17,7 @@ See [CWM Layers](CWM-Layers) and [CWMState Contract](CWMState-Contract) for cont
 
 - **CWMState + ephemeral memory**: Should ephemeral state use the CWMState envelope, or is it only for persistent notifications?
 - **PersonaEntry schema**: Is the `trigger` field optional or required? Relationship between `entry_type` and `trigger`?
-- **Reflection triggers**: Which events should trigger reflection? Current list: error, user_request, correction, session_boundary, milestone.
+- **Reflection triggers**: Which events should trigger reflection? *(Partially addressed -- sophia [PR #137](https://github.com/c-daly/sophia/pull/137) added MaintenanceScheduler with 4 configurable trigger types: post-ingestion, periodic, event-driven, and threshold-based. The scheduler dispatches jobs to a Redis-backed MaintenanceQueue.)*
 
 ## Planning
 
@@ -29,28 +29,20 @@ See [Memory and Planning](Memory-and-Planning) for context.
 
 ## Type System
 
-See [Memory and Planning](Memory-and-Planning) for context.
+See [HCG & Ontology](HCG-Ontology) for context.
 
-- **Type creation criteria**: When does Sophia decide to create a new type vs. use an existing one? *(Partially resolved -- TypeCentroid implemented in logos [PR #494](https://github.com/c-daly/logos/pull/494))*
-- **Field inference**: Are fields inferred from instances, defined upfront, or both?
-- **Type versioning**: What happens when a type's schema needs to change?
+- **Type creation criteria**: When does Sophia create a new type vs. reuse existing ones? *(Partially addressed -- hierarchy restructured with clearer intermediate types, and TypeRegistry in Hermes provides live type visibility)*
+- **Type hierarchy depth**: How deep should the IS_A hierarchy go? What's the practical limit? *(Partially addressed -- current hierarchy is 3 levels deep: `node` → intermediate → domain type)*
+- **Type versioning**: How to handle ontology migrations when type definitions change?
+- ~~**Cross-service type sync**: How do downstream services stay in sync with ontology changes?~~  *(Resolved -- logos_events.EventBus + Hermes TypeRegistry provide live pub/sub sync, see logos [PR #512](https://github.com/c-daly/logos/pull/512), hermes [PR #95](https://github.com/c-daly/hermes/pull/95))*
 
-## Services
+## Entity Resolution
 
-See [Specification](Specification) for context.
+- **Alias detection**: How does Sophia detect that two entities might be the same? *(Design doc at `docs/plans/2026-03-06-entity-resolution-design.md` -- cosine similarity for triage, hypothesis edges with confidence accumulation, geometric pattern detection as long-term goal)*
+- **Merge strategy**: When aliases are confirmed, how are entity graphs merged?
+- **Non-linguistic approach**: Sophia is non-linguistic — no string similarity. Structure is the information.
 
-- **Graph Assist API**: Should Hermes have direct graph query capabilities? Scope and security implications.
-- **Level 2 validation**: What constitutes probabilistic validation? When is it needed vs. SHACL?
-- **Curiosity budget**: Concrete mechanism? Recharge rate? Resource limits?
+## Embeddings
 
-## Infrastructure
-
-- **Multi-tenancy**: How to isolate different users/agents in shared deployment?
-- **Graph scaling**: Sharding strategy for large knowledge graphs?
-- **Embedding lifecycle**: When to re-embed? How to handle model updates?
-
----
-
-*Last updated: 2026-03-02*
-
-To add an open question, add it to the relevant documentation page's "Open Questions" section, then update this summary page.
+- **Universal embedding space**: How to unify JEPA, CLIP, and text embeddings? *(Design doc at `docs/plans/2026-03-06-universal-embedding-layer-design.md` -- multi-head autoencoder approach, trunk's internal representation IS the universal space)*
+- **Embedding versioning**: What happens when embedding models are updated? Re-embed everything?

@@ -23,8 +23,8 @@
 - [Getting Started](Getting-Started)
 - [Testing Standards](Testing-Standards)
 - [Git Workflow](Git-Workflow)
-- [Templates](Templates)
 - [Observability](Observability)
+- [Templates](Templates)
 
 **Reference**
 - [Open Questions](Open-Questions)

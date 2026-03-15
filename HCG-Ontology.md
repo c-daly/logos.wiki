@@ -14,6 +14,29 @@ The Hybrid Cognitive Graph (HCG) combines Neo4j (graph) and Milvus (vectors) for
 
 ---
 
+## Type Hierarchy
+
+The ontology hierarchy (defined in `logos/ontology/core_ontology.cypher`) uses `node` as the root type with intermediate grouping types. Type relationships use reified `IS_A` edges managed by the seeder.
+
+```
+node (root)
+├── entity          — concrete objects in the world
+│   ├── object      — physical or virtual things
+│   └── location    — places
+├── concept         — abstract categories and ideas
+├── cognition       — internal cognitive constructs
+│   ├── state       — temporal snapshots
+│   ├── process     — causal transformations
+│   └── capability  — available actions
+└── reserved_node   — system-managed types
+    ├── reserved_relationship
+    └── reserved_property
+```
+
+Types are seeder-managed: the HCG seeder creates the hierarchy on initialization and maintains it via reified IS_A edges.
+
+---
+
 ## Core Node Types
 
 | Type | UUID Format | Description |
@@ -86,107 +109,32 @@ Nodes participating in semantic search store:
 |----------|-------------|
 | `embedding_id` | Milvus vector ID |
 | `embedding_model` | Model used for embedding |
-| `last_sync` | Last sync timestamp |
+| `last_sync` | When embedding was last updated |
 
-### Sync Flow
-
-```
-Neo4j Node ──► Hermes /embed_text ──► Milvus Vector
-     │                                     │
-     └──── embedding_id, last_sync ────────┘
-```
+Milvus collections mirror Neo4j node types. Embedding sync is handled by the ingestion pipeline.
 
 ---
 
-## SHACL Validation
+## Live Type Synchronization
 
-### Shapes
+When Sophia processes ontology proposals, the type system is distributed to downstream services via Redis pub/sub:
 
-| Shape | Validates |
-|-------|-----------|
-| `EntityShape` | Required properties, ID format |
-| `StateShape` | Temporal constraints, entity linkage |
-| `ProcessShape` | Parameter validation, I/O typing |
-| `ConceptShape` | Hierarchy constraints |
+1. **Sophia** processes proposals and publishes `proposal_processed` events
+2. **Sophia** writes the full type snapshot to Redis key `logos:ontology:types`
+3. **Hermes** `TypeRegistry` subscribes and reloads its type cache
+4. NER and embedding pipelines use the updated types for prompt injection
 
-### Validation Methods
-
-- **pySHACL** - Default, Python-based (fast)
-- **Neo4j n10s** - In-database (opt-in for heavy tests)
+See [Architecture](Architecture) for the full pub/sub flow.
 
 ---
 
-## Query Patterns
+## Ontology Management
 
-### Find Entity by Type
+| Tool | Purpose |
+|------|---------|
+| `logos/ontology/core_ontology.cypher` | Core type definitions |
+| `logos/ontology/validate_ontology.py` | Offline syntax validation |
+| HCG Seeder | Runtime hierarchy creation and maintenance |
+| `infra/load_ontology.sh` | Load ontology into Neo4j |
 
-```cypher
-MATCH (e:Entity)-[:IS_A]->(c:Concept {name: $type})
-RETURN e
-```
-
-### Get State History
-
-```cypher
-MATCH (e:Entity {entity_id: $id})-[:HAS_STATE]->(s:State)
-RETURN s
-ORDER BY s.timestamp DESC
-```
-
-### Find Causal Chain
-
-```cypher
-MATCH path = (p:Process)-[:CAUSES*]->(s:State)
-WHERE p.process_id = $process_id
-RETURN path
-```
-
-### Semantic Search
-
-```cypher
-// After Milvus returns similar embedding_ids
-MATCH (n)
-WHERE n.embedding_id IN $embedding_ids
-RETURN n
-```
-
----
-
-## Files
-
-| File | Location | Purpose |
-|------|----------|---------|
-| `core_ontology.cypher` | `logos/ontology/` | Node/relationship definitions |
-| `shacl_shapes.ttl` | `logos/ontology/` | Validation shapes |
-| `logos_hcg` | `logos/src/logos_hcg/` | Python HCG client |
-
----
-
-## Implementation Status
-
-| Component | Status | Notes |
-|-----------|--------|-------|
-| Neo4j graph operations | **Implemented** | Read + write operations (PR #489) |
-| Milvus vector store | **Implemented** | Integration with collection.load() fix (PR #493) |
-| SHACL validation | **Implemented** | pySHACL and n10s support |
-| Seeder module | **Implemented** | HCG seeder for bootstrapping graph data (PR #489) |
-| Type classification | **Implemented** | TypeCentroid collection for dynamic typing (PR #494) |
-| Edge reification | **Implemented** | Reified relationship support (PR #490) |
-| Relation extraction | **Implemented** | With smoke tests (PR #491) |
-| Ontology hierarchy restructure | **In Progress** | PR #510, open |
-
----
-
-## Open Questions
-
-1. **Sharding** - How to scale HCG for large graphs?
-2. **Re-embedding** - When to re-embed? How to handle model updates?
-3. **Multi-tenancy** - How to isolate users/agents?
-
----
-
-## See Also
-
-- [CWM Layers](CWM-Layers)
-- [Ingestion](Ingestion)
-- [Specification](Specification)
+The hierarchy was restructured in logos [PR #510](https://github.com/c-daly/logos/pull/510) — `root` was renamed to `node`, intermediate types (`entity`, `concept`, `cognition`, `reserved_node`) were added, and domain types were reparented.

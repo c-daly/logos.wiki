@@ -1,105 +1,166 @@
 # Observability
 
-LOGOS uses OpenTelemetry (OTel) for distributed tracing and metrics across all services. The stack is defined in `infra/docker-compose.otel.yml` in the logos repo.
+LOGOS uses OpenTelemetry (OTel) for distributed tracing, metrics, and logs across all services. The stack lives in the standalone [`logos-otel`](https://github.com/c-daly/logos-otel) repo, cloned to `~/.claude/infra/otel/`.
+
+The stack also collects Claude Code session telemetry (API requests, tool calls, token usage) for development observability.
 
 ---
 
 ## Architecture
 
 ```
-[Sophia / Hermes / Apollo] --> OTLP --> [OTel Collector] --> [Jaeger + Prometheus]
-                                                                    |
-                                                                [Grafana]
+LOGOS services (sophia, hermes, apollo)
+Claude Code (native OTEL export)
+        │
+        ▼ OTLP (gRPC :4317 / HTTP :4318)
+┌───────────────────┐
+│   OTel Collector   │
+└───────┬───────────┘
+        │
+        ├──► Prometheus (metrics)       :9090
+        ├──► Loki (logs)                :3100
+        ├──► Tempo (traces)             :3200
+        └──► Grafana Cloud (metrics + logs, all machines)
+                │
+                ▼
+           Grafana (local dashboards)   :3000
 ```
 
 | Component | Purpose | UI |
 |-----------|---------|-----|
-| OTel Collector | Receives traces (OTLP gRPC/HTTP), batches, exports | -- |
-| Jaeger | Trace storage and visualization | http://localhost:16686 |
+| OTel Collector | Receives OTLP, scrapes exporters, forwards to backends | -- |
 | Prometheus | Metrics storage and querying | http://localhost:9090 |
-| Grafana | Dashboards (planned) | -- |
+| Loki | Log aggregation and querying | http://localhost:3100 |
+| Tempo | Distributed trace storage | http://localhost:3200 |
+| Grafana | Dashboards and visualization | http://localhost:3000 |
+| Grafana Cloud | Multi-machine aggregation (optional) | grafana.com |
+
+### Custom Exporters
+
+| Exporter | Purpose | Port |
+|----------|---------|------|
+| agent-swarm-exporter | Scrapes Claude agent-swarm SQLite DBs, exposes token/tool/session metrics | :8098 |
+| tool-sequence-miner | Mines tool call sequences from logs, exposes pattern metrics | :8099 |
 
 ---
 
 ## Quick Start
 
-**Start the stack:**
-
 ```bash
-cd logos
-./scripts/start-otel-stack.sh
+cd ~/.claude/infra/otel
+cp .env.example .env
+# Edit .env — add Grafana Cloud credentials (optional)
+./start.sh
 ```
 
-**Stop the stack:**
+Grafana will be available at http://localhost:3000 (anonymous access enabled by default).
 
+**Stop (preserves data):**
 ```bash
-cd logos
-./scripts/stop-otel-stack.sh
+./stop.sh
+```
+
+**Stop and wipe all data:**
+```bash
+docker compose down -v
 ```
 
 ---
 
 ## Service Configuration
 
-Services connect to the OTel Collector using these environment variables:
+LOGOS services connect to the OTel Collector using standard environment variables:
 
 ```bash
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4319   # Python/backend (gRPC)
-VITE_OTEL_EXPORTER_URL=http://localhost:4320/v1/traces  # Browser/webapp (HTTP)
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+OTEL_SERVICE_NAME=sophia   # or hermes, apollo
+OTEL_CONSOLE_EXPORT=false
 ```
 
-The collector uses ports 4319/4320 (not the default 4317/4318) because Jaeger's OTLP receiver occupies 4317 internally.
+Each repo's `.env.example` has these values preconfigured.
+
+**Claude Code telemetry** is enabled via `start.sh`, which exports:
+
+```bash
+CLAUDE_CODE_ENABLE_TELEMETRY=1
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
+OTEL_EXPORTER_OTLP_PROTOCOL=grpc
+OTEL_METRICS_EXPORTER=otlp
+OTEL_LOGS_EXPORTER=otlp
+```
+
+For these to persist across shell sessions, `source start.sh` instead of `./start.sh`.
+
+---
+
+## Dashboards
+
+Dashboards are auto-provisioned into Grafana on startup:
+
+| Dashboard | What it shows |
+|-----------|--------------|
+| **claude-code** | Claude Code session metrics — cost, tokens, tool usage, cache efficiency |
+| **claude-code-cloud** | Same metrics aggregated across machines (requires Grafana Cloud) |
+| **agent-swarm** | Agent swarm task metrics, subagent stats, token breakdown |
+| **logos-key-signals** | Top-level health across all LOGOS services |
+| **sophia-otel** | Sophia traces and metrics |
+| **hermes-otel** | Hermes traces and metrics |
+| **apollo-otel** | Apollo traces and metrics |
 
 ---
 
 ## What Gets Traced
 
-OTel instrumentation is implemented across all repos (logos PR #486). Services emit traces for:
-- HTTP requests (FastAPI auto-instrumentation)
-- Inter-service calls ([Hermes](Architecture-Hermes) to [Sophia](Architecture-Sophia), etc.)
-- Database operations (Neo4j, Milvus)
+OTel instrumentation is implemented across all repos (logos PR #486). Services emit:
+- **Traces**: HTTP requests (FastAPI auto-instrumentation), inter-service calls, database operations (Neo4j, Milvus)
+- **Metrics**: Service health, request rates, error rates
+- **Logs**: Structured log events via OTLP
 
-Prometheus scrapes metrics from:
+Claude Code emits:
+- **Metrics**: Token usage, cost, active time, session counts
+- **Logs**: API requests, tool decisions, tool results (with tool name, duration, success/failure)
 
-| Service | Metrics Port |
-|---------|-------------|
-| Apollo | 8000 |
-| Sophia | 8001 |
-| Hermes | 8002 |
-| OTel Collector | 8889 |
+---
+
+## Historical Data Backfill
+
+The agent-swarm plugin stores historical tool call data in SQLite (`~/.claude/plugins/agent-swarm/dashboard/data/dashboard.db`). To backfill this into Loki for historical dashboard visibility:
+
+```bash
+cd ~/.claude/infra/otel
+python3 backfill_loki.py              # Dry run
+python3 backfill_loki.py --push       # Push all historical data
+python3 backfill_loki.py --push --since 7d  # Last 7 days only
+```
+
+The script deduplicates entries, computes token deltas from cumulative values, and pushes to Loki with original timestamps. It auto-flushes the Loki ingester so data is immediately queryable.
+
+---
+
+## Multi-Machine Setup
+
+All machines point `OTEL_EXPORTER_OTLP_ENDPOINT` at their local collector. Each collector forwards to the same Grafana Cloud endpoint. Data is tagged with `host.name` so you can filter per machine in Grafana Cloud dashboards.
 
 ---
 
 ## Troubleshooting
 
-**Collector not receiving traces:**
-1. Check logs: `docker logs logos-otel-collector`
-2. Verify health: `curl http://localhost:13133/`
-3. Confirm `OTEL_EXPORTER_OTLP_ENDPOINT` is set correctly in the service
+**No data in Grafana dashboards?**
+- Check that the OTEL env vars are set: `env | grep OTEL`
+- Verify the collector is running: `docker ps | grep otel`
+- Check collector logs: `docker logs otel-collector --tail 20`
 
-**Jaeger not showing traces:**
-1. Check logs: `docker logs logos-jaeger`
-2. Verify collector-to-Jaeger connection in collector logs
-3. Check the service dropdown in Jaeger UI
+**Grafana Cloud 401 errors?**
+- The `.env` needs a valid `GRAFANA_CLOUD_AUTH_TOKEN` (Cloud Access Policy token, starts with `glc_`)
+- The endpoint region must match your stack (check via Grafana Cloud portal)
+- Service account tokens (`glsa_`) do NOT work for OTLP ingestion
 
-**Browser traces not appearing:**
-1. Verify CORS in `otel-collector-config.yaml`
-2. Check browser console for OTel errors
-
-See `docs/operations/OBSERVABILITY_QUERIES.md` in the logos repo for Jaeger filter patterns and Prometheus query snippets.
+**Historical data not showing?**
+- After backfilling, Loki needs a flush for data older than 3 hours: `curl -X POST http://localhost:3100/flush`
+- The backfill script handles this automatically
 
 ---
 
-## Storage
+## History
 
-| Environment | Jaeger | Prometheus |
-|-------------|--------|------------|
-| Development | In-memory (data lost on restart) | Docker volume |
-| Production | Cassandra or Elasticsearch | Remote storage (Thanos, Cortex) |
-
----
-
-## See Also
-
-- [Architecture](Architecture)
-- [Getting Started](Getting-Started)
+The observability stack was originally defined in `logos/infra/docker-compose.otel.yml` with Jaeger for traces. It was moved to the standalone `logos-otel` repo (logos [PR #520](https://github.com/c-daly/logos/pull/520)) because it serves both LOGOS services and Claude Code telemetry across machines.
